@@ -209,13 +209,17 @@ def _cmd_chat(args: argparse.Namespace, settings: Settings) -> int:
         if question.lower() in {"/quit", "/exit", "quit", "exit"}:
             print("Bye!")
             return 0
-        res = run_rag_turn(
-            graph,
-            question,
-            thread_id=args.thread,
-            recursion_limit=_recursion_limit(effective),
-            on_trace_step=(lambda s: print(f"  [trace] {s}")) if args.trace else None,
-        )
+        try:
+            res = run_rag_turn(
+                graph,
+                question,
+                thread_id=args.thread,
+                recursion_limit=_recursion_limit(effective),
+                on_trace_step=(lambda s: print(f"  [trace] {s}")) if args.trace else None,
+            )
+        except Exception as exc:  # keep the session and its in-memory history alive
+            print(f"Error: {type(exc).__name__}: {exc}", file=sys.stderr)
+            continue
         print(f"\nAssistant> {res.answer}")
         if res.citations:
             print("Citations:", ", ".join(f"[{c}]" for c in res.citations))

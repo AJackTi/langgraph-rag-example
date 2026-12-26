@@ -15,7 +15,6 @@ from rank_bm25 import BM25Okapi
 from langgraph_rag.config import ConfigError, Settings
 from langgraph_rag.ingest import (
     BM25_CORPUS_FILENAME,
-    COLLECTION_NAME,
     ChunkRecord,
     load_bm25_corpus,
 )
@@ -106,7 +105,8 @@ class HybridRetriever:
                 "Run `python -m langgraph_rag ingest` first."
             )
 
-        self.records: list[ChunkRecord] = load_bm25_corpus(bm25_path)
+        corpus = load_bm25_corpus(bm25_path)
+        self.records: list[ChunkRecord] = corpus.records
         if not self.records:
             raise IndexNotFoundError(
                 f"Index at '{settings.index_dir}' contains 0 chunks. "
@@ -115,12 +115,12 @@ class HybridRetriever:
 
         client = chromadb.PersistentClient(path=str(settings.index_dir))
         existing = {c.name for c in client.list_collections()}
-        if COLLECTION_NAME not in existing:
+        if corpus.collection not in existing:
             raise IndexNotFoundError(
-                f"Chroma collection '{COLLECTION_NAME}' missing in '{settings.index_dir}'. "
+                f"Chroma collection '{corpus.collection}' missing in '{settings.index_dir}'. "
                 "Run `python -m langgraph_rag ingest` first."
             )
-        chroma_count = client.get_collection(COLLECTION_NAME).count()
+        chroma_count = client.get_collection(corpus.collection).count()
         if chroma_count != len(self.records):
             raise IndexNotFoundError(
                 f"Chroma index ({chroma_count} chunks) is out of sync with BM25 corpus "
@@ -130,7 +130,7 @@ class HybridRetriever:
         emb = embeddings if embeddings is not None else build_embeddings(settings)
         self.vectorstore = Chroma(
             client=client,
-            collection_name=COLLECTION_NAME,
+            collection_name=corpus.collection,
             embedding_function=emb,
         )
 
