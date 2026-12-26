@@ -143,3 +143,52 @@ def test_rrf_and_retriever_edge_cases(tmp_path):
     ingest_corpus(p_settings, embeddings=FakeHashEmbeddings())
     p_ret = HybridRetriever(p_settings, embeddings=FakeHashEmbeddings())
     assert p_ret.retrieve("anything", mode="bm25", k=3) == []
+
+
+def test_ingest_preserves_existing_index_when_embeddings_fail_and_retriever_catches_desync(
+    tmp_path,
+):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "error_codes.md").write_text(
+        "# Errors\n\n### NDB-1042\nPgBouncer pool.\n", encoding="utf-8"
+    )
+    settings = _settings(tmp_path, docs)
+    good_emb = FakeHashEmbeddings()
+    stats = ingest_corpus(settings, embeddings=good_emb)
+    assert stats.chunks_indexed > 0
+
+    class BrokenEmbeddings(FakeHashEmbeddings):
+        def embed_documents(self, texts):
+            raise RuntimeError("Ollama daemon offline")
+
+    with pytest.raises(RuntimeError, match="Ollama daemon offline"):
+        ingest_corpus(settings, embeddings=BrokenEmbeddings())
+
+    # Existing Chroma collection must remain intact!
+    client = chromadb.PersistentClient(path=str(settings.index_dir))
+    assert client.get_collection(COLLECTION_NAME).count() == stats.chunks_indexed
+
+    # If Chroma is emptied externally while bm25_corpus.json remains, HybridRetriever must fail fast
+    client.delete_collection(name=COLLECTION_NAME)
+    client.create_collection(name=COLLECTION_NAME)
+    with pytest.raises(IndexNotFoundError, match="ingest"):
+        HybridRetriever(settings, embeddings=good_emb)
+
+
+def test_ingest_deduplicates_internal_symlink_and_disambiguates_space_vs_underscore_names(
+    tmp_path,
+):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    ok = docs / "ok.md"
+    ok.write_text("# OK\nBase content.\n", encoding="utf-8")
+    (docs / "alias.md").symlink_to(ok)
+    (docs / "my guide.md").write_text("# Space\nGuide A.\n", encoding="utf-8")
+    (docs / "my_guide.md").write_text("# Underscore\nGuide B.\n", encoding="utf-8")
+
+    settings = _settings(tmp_path, docs)
+    stats = ingest_corpus(settings, embeddings=FakeHashEmbeddings())
+    assert stats.documents_loaded == 3
+    records = load_bm25_corpus(settings.index_dir / BM25_CORPUS_FILENAME)
+    assert len({r.chunk_id for r in records}) == len(records) == stats.chunks_indexed

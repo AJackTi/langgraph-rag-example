@@ -120,6 +120,12 @@ class HybridRetriever:
                 f"Chroma collection '{COLLECTION_NAME}' missing in '{settings.index_dir}'. "
                 "Run `python -m langgraph_rag ingest` first."
             )
+        chroma_count = client.get_collection(COLLECTION_NAME).count()
+        if chroma_count != len(self.records):
+            raise IndexNotFoundError(
+                f"Chroma index ({chroma_count} chunks) is out of sync with BM25 corpus "
+                f"({len(self.records)} chunks). Run `python -m langgraph_rag ingest` to rebuild."
+            )
 
         emb = embeddings if embeddings is not None else build_embeddings(settings)
         self.vectorstore = Chroma(

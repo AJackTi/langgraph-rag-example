@@ -95,7 +95,10 @@ def test_cli_end_to_end_smoke_isolated_from_local_dotenv(monkeypatch, tmp_path, 
     monkeypatch.setenv("RAG_PROVIDER", "fake")
     monkeypatch.setenv("RAG_INDEX_DIR", str(tmp_path / ".chroma"))
 
-    # 1. ask before ingest fails cleanly
+    # 1. ask with blank query or before ingest fails cleanly
+    assert main(["ask", "   "]) != 0
+    assert "empty" in capsys.readouterr().err.lower()
+
     assert main(["ask", "Lỗi NDB-1042?"]) != 0
     assert "ingest" in capsys.readouterr().err.lower()
 

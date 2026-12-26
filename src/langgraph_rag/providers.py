@@ -229,12 +229,14 @@ class FakeAgenticChatModel(BaseChatModel):
         d_codes = {c.lower() for c in extract_codes(doc)}
 
         overlap = q_tokens & d_tokens
+        specific_q = q_tokens - {"novadb"}
+        specific_overlap = specific_q & d_tokens
         code_hit = bool(q_codes & d_codes)
         ratio = len(overlap) / max(len(q_tokens), 1)
-        relevant = (
+        relevant = bool(specific_q) and (
             code_hit
-            or (len(overlap) >= 2 and ratio >= 0.45)
-            or (len(q_tokens) <= 2 and len(overlap) >= 1)
+            or (len(specific_overlap) >= 2 and ratio >= 0.45)
+            or (len(q_tokens) <= 2 and specific_overlap == specific_q)
         )
         reason = (
             f"code_match({sorted(q_codes & d_codes)})"
@@ -250,7 +252,6 @@ class FakeAgenticChatModel(BaseChatModel):
             )
             or human_text.strip()
         )
-        prev = self._extract_labeled_section(human_text, "PreviousQuery", ("History",))
         lowered = orig.lower()
 
         # Transparent rule-based expansion strictly for the offline `fake` demo stub.
@@ -261,12 +262,9 @@ class FakeAgenticChatModel(BaseChatModel):
         if any(k in lowered for k in ("kết nối đầy", "quá tải kết nối", "pgbouncer")):
             return "NDB-1042 PgBouncer max_client_conn pool_mode transaction"
 
-        # Generic fallback: compact to distinct meaningful tokens so subsequent retries vary cleanly.
+        # Generic fallback: compact to distinct meaningful tokens without injecting corpus brand words.
         tokens = sorted(meaningful_tokens(orig))
-        candidate = " ".join(tokens) if tokens else orig
-        if candidate == prev:
-            return f"{candidate} NovaDB"
-        return candidate
+        return " ".join(tokens) if tokens else orig
 
     def _handle_generate(self, system_text: str, human_text: str) -> str:
         question = (

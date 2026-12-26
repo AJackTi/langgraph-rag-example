@@ -85,6 +85,29 @@ def test_invoke_structured_handles_fake_real_and_json_fallback():
     assert "citation" in g2.feedback
 
 
+def test_invoke_structured_falls_back_on_http_400_and_parses_prose_with_braces_and_list_blocks():
+    class FakeBadRequestError(Exception):
+        status_code = 400
+
+    llm = MagicMock()
+    llm.with_structured_output.side_effect = FakeBadRequestError("json_schema unsupported")
+    llm.invoke.return_value = AIMessage(
+        content=[
+            {
+                "type": "text",
+                "text": (
+                    'Lưu ý {không phải json} trước.\n'
+                    '{"supported": true, "feedback": "verified"}\n'
+                    'Ghi chú {khác} sau.'
+                ),
+            }
+        ]
+    )
+    grade = invoke_structured(llm, GroundingGrade, [HumanMessage(content="check")])
+    assert grade.supported is True
+    assert grade.feedback == "verified"
+
+
 def test_nodes_route_condense_grade_rewrite_generate_and_check_grounding(tmp_path):
     settings, retriever = _build_env(tmp_path)
     llm = FakeAgenticChatModel()

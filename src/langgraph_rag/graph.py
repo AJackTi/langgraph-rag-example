@@ -28,7 +28,7 @@ class RAGState(TypedDict, total=False):
     generation_attempts: int
     generation: str
     citations: list[str]
-    grounding_status: Literal["supported", "unsupported", "skipped"]
+    grounding_status: Literal["supported", "unsupported", "skipped", "refused"]
     grounding_feedback: str
     refused: bool
     trace: list[str]
@@ -83,8 +83,11 @@ def build_rag_graph(
     def route_after_grounding(
         state: RAGState,
     ) -> Literal["end", "generate", "refuse"]:
-        if state.get("grounding_status") == "supported":
+        status = state.get("grounding_status")
+        if status == "supported":
             return "end"
+        if status == "refused":
+            return "refuse"
         if int(state.get("generation_attempts", 0)) <= settings.max_retries:
             return "generate"
         return "refuse"

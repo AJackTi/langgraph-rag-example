@@ -16,8 +16,27 @@ from langgraph_rag.retrieval import HybridRetriever
 
 T = TypeVar("T", bound=BaseModel)
 
-_JSON_BLOCK_PATTERN = re.compile(r"\{.*\}", re.DOTALL)
 _MAX_HISTORY_MESSAGES = 20
+
+
+def _extract_message_text(message: Any) -> str:
+    """Safely extract text from LangChain v1 messages (plain str or content block lists)."""
+    content = getattr(message, "content", message)
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for block in content:
+            if isinstance(block, str):
+                parts.append(block)
+            elif isinstance(block, dict) and isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        if parts:
+            return "\n".join(parts)
+    text_attr = getattr(message, "text", None)
+    if isinstance(text_attr, str):
+        return text_attr
+    return str(content)
 
 
 class RouteDecision(BaseModel):
@@ -99,9 +118,29 @@ def _parse_json_fallback(raw_text: str, schema: type[T]) -> T:
     if cleaned.startswith("```"):
         cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
         cleaned = re.sub(r"\s*```$", "", cleaned)
-    match = _JSON_BLOCK_PATTERN.search(cleaned)
-    payload = match.group(0) if match else cleaned
-    return schema.model_validate_json(payload)
+
+    decoder = json.JSONDecoder()
+    last_error: Exception | None = None
+    idx = 0
+    while idx < len(cleaned):
+        brace = cleaned.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            obj, end = decoder.raw_decode(cleaned, brace)
+            if isinstance(obj, dict):
+                return schema.model_validate(obj)
+            idx = end
+            continue
+        except (json.JSONDecodeError, ValidationError) as exc:
+            last_error = exc
+            idx = brace + 1
+
+    if last_error is not None:
+        raise ValueError(
+            f"Could not extract valid {schema.__name__} JSON from model output: {last_error}"
+        ) from last_error
+    return schema.model_validate_json(cleaned)
 
 
 def invoke_structured(
@@ -112,7 +151,7 @@ def invoke_structured(
     """Invoke `llm` for structured Pydantic output with resilient JSON text fallback."""
     if isinstance(llm, FakeAgenticChatModel):
         response = llm.invoke(messages)
-        return _parse_json_fallback(str(response.content), schema)
+        return _parse_json_fallback(_extract_message_text(response), schema)
 
     try:
         structured = llm.with_structured_output(schema)
@@ -121,8 +160,13 @@ def invoke_structured(
             return result
         if isinstance(result, dict):
             return schema.model_validate(result)
-    except (NotImplementedError, AttributeError, ValueError, TypeError, ValidationError):
-        pass
+    except Exception as exc:
+        status = getattr(exc, "status_code", None)
+        is_schema_unsupported = isinstance(
+            exc, (NotImplementedError, AttributeError, ValueError, TypeError, ValidationError)
+        ) or status in (400, 422)
+        if not is_schema_unsupported:
+            raise
 
     fallback_messages = [
         *messages,
@@ -134,7 +178,7 @@ def invoke_structured(
         ),
     ]
     response = llm.invoke(fallback_messages)
-    return _parse_json_fallback(str(response.content), schema)
+    return _parse_json_fallback(_extract_message_text(response), schema)
 
 
 def make_nodes(
@@ -194,7 +238,7 @@ def make_nodes(
                 content=f"History:\n{format_history(history)}\nQuestion:\n{question}"
             ),
         ]
-        answer = str(llm.invoke(messages).content).strip()
+        answer = _extract_message_text(llm.invoke(messages)).strip()
         trace.append("direct_answer -> skipped retrieval")
         return {
             "generation": answer,
@@ -279,7 +323,7 @@ def make_nodes(
                 )
             ),
         ]
-        new_query = str(llm.invoke(messages).content).strip() or prev_query
+        new_query = _extract_message_text(llm.invoke(messages)).strip() or prev_query
         trace.append(
             f"rewrite_query ({rewrite_count}/{settings.max_rewrites}) -> {new_query!r}"
         )
@@ -325,16 +369,18 @@ def make_nodes(
             f"Context:\n{context_str}"
         )
         human_content = f"Question:\n{active_query}"
+        if active_query != question:
+            human_content = f"OriginalQuestion:\n{question}\nQuestion:\n{active_query}"
         if feedback:
             human_content += f"\nFeedback:\n{feedback}"
 
-        raw_answer = str(
+        raw_answer = _extract_message_text(
             llm.invoke(
                 [
                     SystemMessage(content=system_prompt),
                     HumanMessage(content=human_content),
                 ]
-            ).content
+            )
         ).strip()
 
         valid_ids = {str(c["chunk_id"]) for c in relevant}
@@ -356,6 +402,17 @@ def make_nodes(
         citations = list(state.get("citations") or [])
         history = list(state.get("chat_history") or [])
         trace = list(state.get("trace") or [])
+
+        # Step 0: Honor explicit model refusal immediately without burning repair retries
+        if answer == REFUSAL_MESSAGE:
+            trace.append(
+                "check_grounding -> refused (model explicitly declared insufficient evidence)"
+            )
+            return {
+                "grounding_status": "refused",
+                "grounding_feedback": "Model explicitly refused due to insufficient evidence.",
+                "trace": trace,
+            }
 
         # Step 1: Deterministic citation gate
         if not citations:

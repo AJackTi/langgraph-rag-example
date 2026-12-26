@@ -140,6 +140,8 @@ def _cmd_graph(settings: Settings) -> int:
 
 
 def _cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
+    if not args.question or not args.question.strip():
+        raise ValueError("Question must not be empty.")
     effective = _with_overrides(settings, args)
     embeddings = build_embeddings(effective)
     llm = build_chat_model(effective)

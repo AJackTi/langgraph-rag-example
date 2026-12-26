@@ -160,3 +160,35 @@ def test_export_mermaid_lists_all_eight_nodes(tmp_path):
         "refuse",
     ]:
         assert node_name in mermaid
+
+
+def test_graph_refuses_short_and_brand_name_out_of_scope_queries(tmp_path):
+    settings, retriever, llm = _setup_real_corpus(tmp_path, max_rewrites=2)
+    graph = build_rag_graph(retriever, llm, settings)
+
+    for q in ["Phở?", "NovaDB bitcoin?"]:
+        res = run_rag_turn(graph, q)
+        assert res.refused is True, f"Expected refusal for {q!r}, got {res.answer!r}"
+        assert res.answer == REFUSAL_MESSAGE
+
+
+def test_graph_explicit_llm_refusal_stops_without_burning_retries(tmp_path):
+    from langchain_core.messages import AIMessage
+    from langchain_core.outputs import ChatGeneration, ChatResult
+
+    class RefusingGenerateModel(FakeAgenticChatModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            system_text = "\n".join(str(m.content) for m in messages[:-1])
+            if self._extract_task(system_text) == "GENERATE":
+                return ChatResult(
+                    generations=[ChatGeneration(message=AIMessage(content=REFUSAL_MESSAGE))]
+                )
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    settings, retriever, _ = _setup_real_corpus(tmp_path, max_retries=2)
+    graph = build_rag_graph(retriever, RefusingGenerateModel(), settings)
+
+    res = run_rag_turn(graph, "Lỗi NDB-1042 là gì?")
+    assert res.refused is True
+    assert res.generation_attempts == 1
+    assert res.answer == REFUSAL_MESSAGE
