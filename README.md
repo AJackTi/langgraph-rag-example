@@ -124,3 +124,7 @@ make test
 * **Official LangGraph RAG Notebooks (Adaptive RAG, CRAG, Self-RAG, Agentic RAG):** [langchain-ai/langgraph/tree/main/examples/rag](https://github.com/langchain-ai/langgraph/tree/main/examples/rag)
 * **Official LangGraph Docs:** [LangGraph Docs](https://docs.langchain.com/oss/python/langgraph/overview)
 * **Next in series (#3/8):** [flowise-rag-example](https://github.com/AJackTi/flowise-rag-example) — visual drag-and-drop RAG workflow & REST/SSE API with Flowise v3.1.4.
+
+## License
+
+[MIT](LICENSE)
