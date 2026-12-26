@@ -41,27 +41,14 @@ _STOPWORDS = frozenset(
     }
 )
 
-_GREETING_PHRASES = (
-    "xin chào",
-    "chào bạn",
-    "hello",
-    "hi ",
-    "hey ",
-    "bạn là ai",
-    "bạn có thể giúp gì",
-    "giúp gì cho tôi",
-    "what can you do",
+_GREETING_PATTERN = re.compile(
+    r"(?:^|\W)(?:xin chào|chào bạn|hello|hi|hey|bạn là ai|bạn có thể giúp gì|giúp gì cho tôi|what can you do)(?:$|\W)",
+    re.IGNORECASE | re.UNICODE,
 )
 
-_FOLLOWUP_MARKERS = (
-    " nó",
-    "nó ",
-    "lỗi đó",
-    "cái đó",
-    "gói đó",
-    "dịch vụ đó",
-    " it ",
-    " that ",
+_FOLLOWUP_PATTERN = re.compile(
+    r"(?:^|\W)(?:nó|lỗi đó|cái đó|gói đó|dịch vụ đó|it|that)(?:$|\W)",
+    re.IGNORECASE | re.UNICODE,
 )
 
 
@@ -182,12 +169,11 @@ class FakeAgenticChatModel(BaseChatModel):
     def _handle_route_query(self, human_text: str) -> str:
         history = self._extract_labeled_section(human_text, "History", ("Question",))
         question = self._extract_labeled_section(human_text, "Question", ()) or human_text.strip()
-        lowered = f" {question.lower()} "
         has_codes = bool(extract_codes(question))
 
         is_greeting = (
             not has_codes
-            and any(phrase in lowered for phrase in _GREETING_PHRASES)
+            and bool(_GREETING_PATTERN.search(question))
             and len(question.split()) <= 14
         )
         if is_greeting:
@@ -202,14 +188,17 @@ class FakeAgenticChatModel(BaseChatModel):
 
         standalone = question
         reason = "knowledge_query"
-        if history and not has_codes and any(m in lowered for m in _FOLLOWUP_MARKERS):
-            prev_codes = extract_codes(history)
+        if history and not has_codes and _FOLLOWUP_PATTERN.search(question):
+            user_lines = "\n".join(
+                line for line in history.splitlines() if line.lower().startswith("user:")
+            )
+            prev_codes = extract_codes(user_lines) or extract_codes(history)
             if prev_codes:
                 topic = prev_codes[-1]
                 standalone = f"{question} ({topic})"
                 reason = f"condensed_followup_with_{topic}"
             else:
-                prev_tokens = sorted(meaningful_tokens(history))
+                prev_tokens = sorted(meaningful_tokens(user_lines or history))
                 if prev_tokens:
                     standalone = f"{question} ({' '.join(prev_tokens[:3])})"
                     reason = "condensed_followup_from_history"
@@ -303,8 +292,8 @@ class FakeAgenticChatModel(BaseChatModel):
         chosen = scored[:2]
         lines = ["Dựa trên các đoạn tài liệu NovaDB đã được duyệt (chế độ fake stub):"]
         for _, cid, text in chosen:
-            snippet = text[:280].rstrip()
-            if len(text) > 280:
+            snippet = text[:450].rstrip()
+            if len(text) > 450:
                 snippet += "..."
             lines.append(f"- {snippet} [{cid}]")
         return "\n".join(lines)
