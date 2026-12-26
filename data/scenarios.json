@@ -1,0 +1,62 @@
+[
+  {
+    "id": "s01",
+    "name": "Direct greeting skips retrieval",
+    "question": "Xin chào, bạn có thể giúp gì cho tôi?",
+    "expected_route": "direct",
+    "expected_refused": false,
+    "expect_rewrite_in_fake": false,
+    "expected_source": "",
+    "expected_substring": "NovaDB"
+  },
+  {
+    "id": "s02",
+    "name": "Happy path exact error code",
+    "question": "Lỗi NDB-1042 nguyên nhân là gì và xử lý thế nào?",
+    "expected_route": "retrieve",
+    "expected_refused": false,
+    "expect_rewrite_in_fake": false,
+    "expected_source": "error_codes.md",
+    "expected_substring": "NDB-1042"
+  },
+  {
+    "id": "s03",
+    "name": "CRAG query-rewrite recovery",
+    "question": "web báo hết chỗ ghi đọc thôi, ổ đầy quá phải làm sao?",
+    "expected_route": "retrieve",
+    "expected_refused": false,
+    "expect_rewrite_in_fake": true,
+    "expected_source": "error_codes.md",
+    "expected_substring": "NDB-3015"
+  },
+  {
+    "id": "s04",
+    "name": "Happy path security encryption",
+    "question": "NovaDB mã hóa dữ liệu lúc lưu trữ và truyền tải bằng chuẩn nào?",
+    "expected_route": "retrieve",
+    "expected_refused": false,
+    "expect_rewrite_in_fake": false,
+    "expected_source": "security_compliance.md",
+    "expected_substring": "AES-256"
+  },
+  {
+    "id": "s05",
+    "name": "Happy path Dedicated SLA",
+    "question": "Gói Dedicated có cam kết SLA bao nhiêu phần trăm?",
+    "expected_route": "retrieve",
+    "expected_refused": false,
+    "expect_rewrite_in_fake": false,
+    "expected_source": "pricing_sla.md",
+    "expected_substring": "99.99%"
+  },
+  {
+    "id": "s06",
+    "name": "Out-of-scope fail-closed refusal",
+    "question": "NovaDB có hỗ trợ chạy máy chủ dưới đáy đại dương không?",
+    "expected_route": "retrieve",
+    "expected_refused": true,
+    "expect_rewrite_in_fake": true,
+    "expected_source": "",
+    "expected_substring": ""
+  }
+]
