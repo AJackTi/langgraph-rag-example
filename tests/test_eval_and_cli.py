@@ -11,6 +11,7 @@ from langgraph_rag.eval import (
     load_scenarios,
 )
 from langgraph_rag.graph import TurnResult
+from langgraph_rag.providers import FakeAgenticChatModel
 
 
 def test_load_scenarios_validates_schema_and_malformed_json(tmp_path):
@@ -116,9 +117,34 @@ def test_cli_end_to_end_smoke_isolated_from_local_dotenv(monkeypatch, tmp_path, 
 
     assert main(["ask", "Lỗi NDB-1042 là gì?", "--simulate-hallucination", "--trace"]) == 0
     sim_out = capsys.readouterr().out
-    assert "unsupported" in sim_out and "supported" in sim_out
+    assert "check_grounding -> unsupported" in sim_out
+    assert "check_grounding -> supported" in sim_out
 
     assert main(["eval-scenarios"]) == 0
     eval_out = capsys.readouterr().out
     assert "6/6" in eval_out
     assert "s03" in eval_out and "s06" in eval_out
+
+
+def test_chat_survives_a_failed_turn_and_keeps_history(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("RAG_ENV_FILE", str(tmp_path / ".env.missing"))
+    monkeypatch.setenv("RAG_PROVIDER", "fake")
+    monkeypatch.setenv("RAG_INDEX_DIR", str(tmp_path / ".chroma"))
+    monkeypatch.delenv("RAG_DOCS_DIR", raising=False)
+    assert main(["ingest"]) == 0
+
+    class FlakyModel(FakeAgenticChatModel):
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            if "BOOM" in str(messages[-1].content).rsplit("Question:", 1)[-1]:
+                raise ConnectionError("provider offline")
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    monkeypatch.setattr("langgraph_rag.cli.build_chat_model", lambda settings: FlakyModel())
+    turns = iter(["Lỗi NDB-2099 là gì?", "BOOM", "Chạy lệnh nào để xử lý nó?", "/quit"])
+    monkeypatch.setattr("builtins.input", lambda prompt: next(turns))
+    capsys.readouterr()
+
+    assert main(["chat", "--trace"]) == 0
+    captured = capsys.readouterr()
+    assert "ConnectionError: provider offline" in captured.err
+    assert "condensed_followup_with_NDB-2099" in captured.out

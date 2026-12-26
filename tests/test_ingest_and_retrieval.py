@@ -1,3 +1,4 @@
+import unicodedata
 from pathlib import Path
 
 import chromadb
@@ -6,13 +7,14 @@ import pytest
 from langgraph_rag.config import ConfigError, Settings
 from langgraph_rag.ingest import (
     BM25_CORPUS_FILENAME,
-    COLLECTION_NAME,
     UnsafePathError,
     ingest_corpus,
     load_bm25_corpus,
     load_documents,
     resolve_safe_path,
+    split_documents_structured,
 )
+from langgraph_rag.nodes import extract_citations
 from langgraph_rag.providers import FakeHashEmbeddings
 from langgraph_rag.retrieval import (
     HybridRetriever,
@@ -78,16 +80,18 @@ def test_ingest_collision_free_ids_and_both_stores_reset_on_delete(tmp_path):
     assert s1.chunks_indexed == s2.chunks_indexed
 
     client = chromadb.PersistentClient(path=str(settings.index_dir))
-    assert client.get_collection(COLLECTION_NAME).count() == s2.chunks_indexed
-    records = load_bm25_corpus(settings.index_dir / BM25_CORPUS_FILENAME)
+    corpus = load_bm25_corpus(settings.index_dir / BM25_CORPUS_FILENAME)
+    records = corpus.records
+    assert [c.name for c in client.list_collections()] == [corpus.collection]
+    assert client.get_collection(corpus.collection).count() == s2.chunks_indexed
     assert len({r.chunk_id for r in records}) == len(records)
 
     doc_b.unlink()
     s3 = ingest_corpus(settings, embeddings=emb)
     assert s3.documents_loaded == 2
-    after_records = load_bm25_corpus(settings.index_dir / BM25_CORPUS_FILENAME)
-    assert all(r.metadata["source"] != "team_b/guide.md" for r in after_records)
-    col = client.get_collection(COLLECTION_NAME)
+    after = load_bm25_corpus(settings.index_dir / BM25_CORPUS_FILENAME)
+    assert all(r.metadata["source"] != "team_b/guide.md" for r in after.records)
+    col = client.get_collection(after.collection)
     assert col.count() == s3.chunks_indexed
     metas = col.get(include=["metadatas"])["metadatas"]
     assert all(m["source"] != "team_b/guide.md" for m in metas)
@@ -167,11 +171,12 @@ def test_ingest_preserves_existing_index_when_embeddings_fail_and_retriever_catc
 
     # Existing Chroma collection must remain intact!
     client = chromadb.PersistentClient(path=str(settings.index_dir))
-    assert client.get_collection(COLLECTION_NAME).count() == stats.chunks_indexed
+    collection = load_bm25_corpus(settings.index_dir / BM25_CORPUS_FILENAME).collection
+    assert client.get_collection(collection).count() == stats.chunks_indexed
 
     # If Chroma is emptied externally while bm25_corpus.json remains, HybridRetriever must fail fast
-    client.delete_collection(name=COLLECTION_NAME)
-    client.create_collection(name=COLLECTION_NAME)
+    client.delete_collection(name=collection)
+    client.create_collection(name=collection)
     with pytest.raises(IndexNotFoundError, match="ingest"):
         HybridRetriever(settings, embeddings=good_emb)
 
@@ -190,5 +195,111 @@ def test_ingest_deduplicates_internal_symlink_and_disambiguates_space_vs_undersc
     settings = _settings(tmp_path, docs)
     stats = ingest_corpus(settings, embeddings=FakeHashEmbeddings())
     assert stats.documents_loaded == 3
-    records = load_bm25_corpus(settings.index_dir / BM25_CORPUS_FILENAME)
+    records = load_bm25_corpus(settings.index_dir / BM25_CORPUS_FILENAME).records
     assert len({r.chunk_id for r in records}) == len(records) == stats.chunks_indexed
+
+
+class _BrokenEmbeddings(FakeHashEmbeddings):
+    def embed_documents(self, texts):
+        raise RuntimeError("provider offline")
+
+
+def _two_doc_index(tmp_path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "alpha.md").write_text("# Alpha\nalpha refund policy\n", encoding="utf-8")
+    settings = _settings(tmp_path, docs)
+    ingest_corpus(settings, embeddings=FakeHashEmbeddings())
+    return settings, docs
+
+
+@pytest.mark.parametrize("failure", ["embed", "second_batch", "bm25_write"])
+def test_failed_reingest_keeps_old_vectors_and_bm25_consistent(
+    tmp_path, monkeypatch, failure
+):
+    settings, docs = _two_doc_index(tmp_path)
+    bm25_path = settings.index_dir / BM25_CORPUS_FILENAME
+    before = bm25_path.read_bytes()
+    (docs / "beta.md").write_text("# Beta\nbeta text\n", encoding="utf-8")
+
+    emb = FakeHashEmbeddings()
+    if failure == "embed":
+        emb = _BrokenEmbeddings()
+    elif failure == "second_batch":
+        monkeypatch.setattr(
+            "chromadb.api.client.Client.get_max_batch_size", lambda self: 1
+        )
+        real_add = chromadb.Collection.add
+        calls = []
+
+        def flaky_add(self, *args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise RuntimeError("disk full")
+            return real_add(self, *args, **kwargs)
+
+        monkeypatch.setattr(chromadb.Collection, "add", flaky_add)
+    else:
+        def broken_replace(self, target):
+            raise OSError("disk full")
+
+        monkeypatch.setattr("pathlib.Path.replace", broken_replace)
+
+    with pytest.raises((RuntimeError, OSError)):
+        ingest_corpus(settings, embeddings=emb)
+    monkeypatch.undo()
+
+    assert bm25_path.read_bytes() == before
+    retriever = HybridRetriever(settings, embeddings=FakeHashEmbeddings())
+    for mode in ("vector", "bm25"):
+        hits = retriever.retrieve("alpha", mode=mode, k=5)
+        assert [h.metadata["source"] for h in hits] == ["alpha.md"]
+    client = chromadb.PersistentClient(path=str(settings.index_dir))
+    collections = client.list_collections()
+    assert [c.count() for c in collections] == [len(retriever.records)]
+
+
+def test_ingest_splits_large_corpora_into_chroma_batches(tmp_path, monkeypatch):
+    settings, docs = _two_doc_index(tmp_path)
+    for i in range(6):
+        (docs / f"extra{i}.md").write_text(f"# Extra {i}\ntext {i}\n", encoding="utf-8")
+    monkeypatch.setattr("chromadb.api.client.Client.get_max_batch_size", lambda self: 3)
+    sizes = []
+    real_add = chromadb.Collection.add
+
+    def recording_add(self, *args, **kwargs):
+        sizes.append(len(kwargs["ids"]))
+        return real_add(self, *args, **kwargs)
+
+    monkeypatch.setattr(chromadb.Collection, "add", recording_add)
+    stats = ingest_corpus(settings, embeddings=FakeHashEmbeddings())
+    assert stats.chunks_indexed == 7
+    assert sizes == [3, 3, 1]
+
+
+def test_retriever_reports_outdated_index_format(tmp_path):
+    settings, _ = _two_doc_index(tmp_path)
+    (settings.index_dir / BM25_CORPUS_FILENAME).write_text("[]", encoding="utf-8")
+    with pytest.raises(ValueError, match="ingest"):
+        HybridRetriever(settings, embeddings=FakeHashEmbeddings())
+
+
+@pytest.mark.parametrize("name", ["a, b.md", "[v2] a.md", "a#1; (x).md"])
+def test_chunk_ids_from_awkward_filenames_can_be_cited(tmp_path, name):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / name).write_text("# T\nbody\n", encoding="utf-8")
+    chunk_id = split_documents_structured(load_documents(docs))[0].metadata["chunk_id"]
+    assert extract_citations(f"Fact [{chunk_id}].", {chunk_id}) == [chunk_id]
+
+
+def test_bm25_matches_decomposed_vietnamese_query(tmp_path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "a.md").write_text("# A\nhoàn tiền\n", encoding="utf-8")
+    settings = _settings(tmp_path, docs)
+    ingest_corpus(settings, embeddings=FakeHashEmbeddings())
+    retriever = HybridRetriever(settings, embeddings=FakeHashEmbeddings())
+    query = unicodedata.normalize("NFD", "hoàn tiền")
+    assert query != "hoàn tiền"
+    assert retriever.retrieve(query, mode="bm25", k=1)

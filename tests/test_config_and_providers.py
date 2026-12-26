@@ -1,4 +1,7 @@
+import json
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -80,13 +83,13 @@ def test_fake_embeddings_are_deterministic_and_unit_length():
 
 def test_fake_agentic_chat_model_handles_task_tags():
     llm = FakeAgenticChatModel()
-    direct = llm.invoke(
+    routed = llm.invoke(
         [
-            SystemMessage(content="TASK:DIRECT_ANSWER"),
-            HumanMessage(content="Xin chào!"),
+            SystemMessage(content="TASK:ROUTE_QUERY"),
+            HumanMessage(content="History:\n(none)\nQuestion:\nXin chào!"),
         ]
     )
-    assert "NovaDB" in direct.content
+    assert json.loads(routed.content)["route"] == "direct"
 
     rewritten = llm.invoke(
         [
@@ -145,4 +148,70 @@ def test_build_providers_wires_ollama_and_openai(tmp_path):
             model="text-embedding-3-small",
             api_key="sk-test-placeholder",
             base_url="https://api.example.com/v1",
+            check_embedding_ctx_length=False,
         )
+
+
+def _openai_settings(tmp_path, **overrides):
+    values = {
+        "provider": "openai",
+        "chat_model": "chat",
+        "embed_model": "embed",
+        "ollama_base_url": "http://127.0.0.1:11434",
+        "openai_api_key": "chat-key",
+        "openai_base_url": None,
+        "docs_dir": tmp_path,
+        "index_dir": tmp_path / ".chroma",
+    }
+    return Settings(**{**values, **overrides})
+
+
+def test_custom_embedding_endpoint_receives_plain_text_and_its_own_key(
+    monkeypatch, tmp_path
+):
+    requests = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            requests.append((self.path, self.headers["Authorization"], body["input"]))
+            reply = json.dumps(
+                {
+                    "object": "list",
+                    "model": "embed",
+                    "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
+                    "usage": {"prompt_tokens": 1, "total_tokens": 1},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(reply)))
+            self.end_headers()
+            self.wfile.write(reply)
+
+        def log_message(self, *args):
+            pass
+
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    with HTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        settings = _openai_settings(
+            tmp_path,
+            openai_base_url="https://chat.example.com/v1",
+            openai_embed_base_url=f"http://127.0.0.1:{server.server_port}/v1",
+            openai_embed_api_key="embed-key",
+        )
+        vectors = build_embeddings(settings).embed_documents(["hello"])
+        server.shutdown()
+    assert vectors == [[0.1, 0.2]]
+    assert requests == [("/v1/embeddings", "Bearer embed-key", ["hello"])]
+
+
+def test_separate_embedding_endpoint_requires_its_own_key(monkeypatch, tmp_path):
+    monkeypatch.setenv("RAG_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_API_KEY", "chat-key")
+    monkeypatch.setenv("RAG_EMBED_BASE_URL", "https://embed.example.com/v1")
+    monkeypatch.delenv("RAG_EMBED_API_KEY", raising=False)
+    with pytest.raises(ConfigError, match="RAG_EMBED_API_KEY"):
+        load_settings(env_file=tmp_path / ".env.missing")

@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import unicodedata
 from typing import Any
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
@@ -42,7 +43,8 @@ _STOPWORDS = frozenset(
 )
 
 _GREETING_PATTERN = re.compile(
-    r"(?:^|\W)(?:xin chào|chào bạn|hello|hi|hey|bạn là ai|bạn có thể giúp gì|giúp gì cho tôi|what can you do)(?:$|\W)",
+    r"\b(?:xin chào|chào bạn|(?:hello|hi|hey)(?: there)?|bạn là ai|bạn có thể giúp gì"
+    r"|giúp gì cho tôi|what can you (?:do|help)(?: me)?(?: with)?)\b",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -54,7 +56,7 @@ _FOLLOWUP_PATTERN = re.compile(
 
 def tokenize_text(text: str) -> list[str]:
     """Unicode-aware tokenizer preserving technical codes like `ndb-1042`."""
-    return [tok.lower() for tok in TOKEN_PATTERN.findall(text)]
+    return [tok.lower() for tok in TOKEN_PATTERN.findall(unicodedata.normalize("NFC", text))]
 
 
 def meaningful_tokens(text: str) -> set[str]:
@@ -106,7 +108,6 @@ class FakeAgenticChatModel(BaseChatModel):
 
     Dispatches on explicit `TASK:<NAME>` tags placed at the top of system prompts:
     - `TASK:ROUTE_QUERY`     -> JSON `{"route", "standalone_query", "reason"}`
-    - `TASK:DIRECT_ANSWER`   -> concise Vietnamese greeting/capabilities text
     - `TASK:GRADE_DOCUMENT`  -> JSON `{"relevant", "reason"}`
     - `TASK:REWRITE_QUERY`   -> rewritten retrieval query text
     - `TASK:GENERATE`        -> grounded answer with inline `[chunk_id]` citations
@@ -164,7 +165,7 @@ class FakeAgenticChatModel(BaseChatModel):
             idx = text.find(f"\n{nxt}:", body_start)
             if idx != -1 and idx < end:
                 end = idx
-        return text[body_start:end].strip()
+        return re.sub(r"</?context>", "", text[body_start:end]).strip()
 
     def _handle_route_query(self, human_text: str) -> str:
         history = self._extract_labeled_section(human_text, "History", ("Question",))
@@ -174,7 +175,8 @@ class FakeAgenticChatModel(BaseChatModel):
         is_greeting = (
             not has_codes
             and bool(_GREETING_PATTERN.search(question))
-            and len(question.split()) <= 14
+            # A greeting followed by a real question must still go through retrieval.
+            and not meaningful_tokens(_GREETING_PATTERN.sub(" ", question))
         )
         if is_greeting:
             return json.dumps(
@@ -210,14 +212,6 @@ class FakeAgenticChatModel(BaseChatModel):
                 "reason": reason,
             },
             ensure_ascii=False,
-        )
-
-    @staticmethod
-    def _handle_direct_answer() -> str:
-        return (
-            "Xin chào! Mình là trợ lý Agentic RAG (LangGraph) cho tài liệu NovaDB. "
-            "Bạn có thể hỏi về mã lỗi (NDB-1042, NDB-2099, NDB-3015), vận hành cụm, "
-            "bảo mật mã hóa, hoặc bảng giá & cam kết SLA."
         )
 
     def _handle_grade_document(self, human_text: str) -> str:
@@ -266,12 +260,13 @@ class FakeAgenticChatModel(BaseChatModel):
         tokens = sorted(meaningful_tokens(orig))
         return " ".join(tokens) if tokens else orig
 
-    def _handle_generate(self, system_text: str, human_text: str) -> str:
+    def _handle_generate(self, human_text: str) -> str:
         question = (
-            self._extract_labeled_section(human_text, "Question", ("Feedback",))
+            self._extract_labeled_section(human_text, "Question", ("Feedback", "History", "Context"))
             or human_text.strip()
         )
-        blocks = self._parse_context_blocks(system_text)
+        context = human_text.partition("<context>")[2].partition("</context>")[0]
+        blocks = self._parse_context_blocks(context)
         if not blocks:
             return REFUSAL_MESSAGE
 
@@ -355,8 +350,6 @@ class FakeAgenticChatModel(BaseChatModel):
 
         if task == "ROUTE_QUERY":
             content = self._handle_route_query(human_text)
-        elif task == "DIRECT_ANSWER":
-            content = self._handle_direct_answer()
         elif task == "GRADE_DOCUMENT":
             content = self._handle_grade_document(human_text)
         elif task == "REWRITE_QUERY":
@@ -364,7 +357,7 @@ class FakeAgenticChatModel(BaseChatModel):
         elif task == "CHECK_GROUNDING":
             content = self._handle_check_grounding(human_text)
         else:
-            content = self._handle_generate(system_text, human_text)
+            content = self._handle_generate(human_text)
 
         return ChatResult(
             generations=[ChatGeneration(message=AIMessage(content=content))]
@@ -381,10 +374,14 @@ def build_embeddings(settings: Settings) -> Embeddings:
             base_url=settings.ollama_base_url,
         )
     if settings.provider == "openai":
+        base_url = settings.openai_embed_base_url or settings.openai_base_url
         return OpenAIEmbeddings(
             model=settings.embed_model,
-            api_key=settings.openai_api_key,
-            base_url=settings.openai_base_url,
+            api_key=settings.openai_embed_api_key or settings.openai_api_key,
+            base_url=base_url,
+            # By default LangChain posts token-ID arrays, an OpenAI-specific input format.
+            # Custom endpoints get plain text instead.
+            check_embedding_ctx_length=base_url is None,
         )
     raise ValueError(f"Unsupported provider: {settings.provider}")
 

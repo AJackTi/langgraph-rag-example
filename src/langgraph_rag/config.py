@@ -17,6 +17,12 @@ REFUSAL_MESSAGE = (
     "để trả lời câu hỏi này."
 )
 
+CAPABILITY_MESSAGE = (
+    "Xin chào! Mình là trợ lý Agentic RAG (LangGraph) cho tài liệu NovaDB. "
+    "Bạn có thể hỏi về mã lỗi (NDB-1042, NDB-2099, NDB-3015), vận hành cụm, "
+    "bảo mật mã hóa, hoặc bảng giá & cam kết SLA."
+)
+
 _DEFAULT_MODELS: dict[ProviderName, tuple[str, str]] = {
     "fake": ("fake-agentic", "fake-hash-128"),
     "ollama": ("qwen2.5:3b", "nomic-embed-text"),
@@ -48,6 +54,8 @@ class Settings:
     max_rewrites: int = 2
     max_retries: int = 2
     min_vector_score: float | None = None
+    openai_embed_base_url: str | None = None
+    openai_embed_api_key: str | None = None
 
     def __post_init__(self) -> None:
         if self.provider not in _VALID_PROVIDERS:
@@ -87,6 +95,11 @@ class Settings:
             raise ConfigError(
                 "OPENAI_API_KEY is required when RAG_PROVIDER=openai. "
                 "Set it in your environment or .env file."
+            )
+        if self.openai_embed_base_url and not self.openai_embed_api_key:
+            # Never send the chat provider's key to a different embedding host.
+            raise ConfigError(
+                "RAG_EMBED_API_KEY is required when RAG_EMBED_BASE_URL is set."
             )
 
 
@@ -157,4 +170,6 @@ def load_settings(env_file: Path | None = None) -> Settings:
         max_rewrites=_parse_int(merged, "RAG_MAX_REWRITES", 2),
         max_retries=_parse_int(merged, "RAG_MAX_RETRIES", 2),
         min_vector_score=_parse_optional_float(merged, "RAG_MIN_VECTOR_SCORE"),
+        openai_embed_base_url=_get_env(merged, "RAG_EMBED_BASE_URL") or None,
+        openai_embed_api_key=_get_env(merged, "RAG_EMBED_API_KEY") or None,
     )
