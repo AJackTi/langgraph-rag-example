@@ -1,7 +1,9 @@
+> 🌐 **Language:** **English** | [Tiếng Việt](README.vi.md)
+
 # LangGraph v1.x Agentic RAG Example (`langgraph-rag-example`)
 
-> **Dự án #2 / 8 trong lộ trình học thực chiến RAG (mỗi thư viện một repo độc lập):**
-> Nâng cấp từ **Linear Core RAG** (#1 `langchain-rag-example`) lên **Cyclic Stateful Agentic RAG** bằng **LangGraph v1.x** — thực hành trọn bộ **Adaptive RAG + Corrective RAG (CRAG) + Self-RAG + `MemorySaver` đa lượt**, chạy nhẹ trên Mac 16 GB RAM (không cần Docker hay API tìm kiếm ngoài).
+> **Project #2 / 8 in the hands-on RAG Mastery Series (one standalone repo per framework):**
+> Upgrade from **Linear Core RAG** (#1 [langchain-rag-example](https://github.com/AJackTi/langchain-rag-example)) to **Cyclic Stateful Agentic RAG** with **LangGraph v1.x** — combining **Adaptive RAG + Corrective RAG (CRAG) + Self-RAG + Multi-Turn `MemorySaver`**, lightweight on a 16 GB laptop (no Docker or external web-search APIs required).
 
 ```mermaid
 flowchart TD
@@ -17,108 +19,108 @@ flowchart TD
   check_grounding -->|unsupported & retries > max| refuse
 ```
 
-*(Bạn có thể xuất sơ đồ Mermaid trực tiếp từ đối tượng đồ thị đã biên dịch bất kỳ lúc nào bằng lệnh `make graph`.)*
+*(Export the Mermaid diagram directly from the compiled LangGraph graph anytime with `make graph`.)*
 
 ---
 
-## 1. Năm kiến thức Agentic RAG nâng cao bạn sẽ nắm vững
+## 1. Five Advanced Agentic RAG Patterns You Will Master
 
-| # | Kiến thức RAG | Vì sao Linear RAG thất bại & LangGraph giải quyết ra sao | Xem trong code |
+| # | Agentic RAG Pattern | Why Linear RAG Fails & How LangGraph Solves It | Where in Code |
 |---:|---|---|---|
-| 1 | **Adaptive RAG (Query Routing + Follow-up Condensation)** | Linear RAG lúc nào cũng gọi vector search kể cả với câu chào hỏi và hay trượt với câu hỏi nối tiếp dùng đại từ (*"nó"*, *"lỗi đó"*). Node `route_query` phân luồng chào hỏi sang `direct_answer` và tự viết lại câu hỏi nối tiếp thành `standalone_query` từ `chat_history`. | `route_query()` trong `src/langgraph_rag/nodes.py` |
-| 2 | **Corrective RAG — CRAG (Document Grading + Rewrite Loop)** | Khi truy xuất lần đầu trả về chunk nhiễu hoặc người dùng hỏi bằng ngôn ngữ đời thường (*"ổ đầy quá chỉ đọc được thôi"*), `grade_documents` lọc bỏ chunk không liên quan rồi `rewrite_query` viết lại truy vấn giàu từ khóa hơn để quay lại `retrieve` (giới hạn `max_rewrites`). | `grade_documents()`, `rewrite_query()` |
-| 3 | **Self-RAG (Hallucination Reflection & Self-Repair)** | Trước khi trả lời cho người dùng, `check_grounding` kiểm tra 2 lớp: (1) có trích dẫn `[chunk_id]` hợp lệ không, và (2) nội dung có được hậu thuẫn bởi Context không. Nếu phát hiện ảo giác, đồ thị vòng lại `generate` kèm `grounding_feedback` (giới hạn `max_retries`). | `generate()`, `check_grounding()` |
-| 4 | **Fail-Closed Safety & Bounded Cycles** | Mọi vòng lặp đều có biến đếm tường minh (`max_rewrites >= 0`, `max_retries >= 0`) cộng thêm `recursion_limit`. Khi cạn lượt thử mà vẫn không có bằng chứng, đồ thị rẽ sang node `refuse` — tuyệt đối không trả ra bản nháp bịa đặt. | `src/langgraph_rag/graph.py` |
-| 5 | **Stateful Multi-Turn Thread (`MemorySaver`)** | Giữ lịch sử hội thoại theo `thread_id` giữa các lượt hỏi trong `chat`, đồng thời reset sạch trạng thái từng lượt (`trace`, `rewrite_count`, `generation_attempts`) để không rò rỉ dữ liệu lượt cũ. | `run_rag_turn()` trong `src/langgraph_rag/graph.py` |
+| 1 | **Adaptive RAG (Query Routing + Follow-up Condensation)** | Linear RAG invokes vector search even on greetings and fails on pronoun follow-ups (*"it"*, *"that error"*). `route_query` routes chitchat to `direct_answer` and rewrites follow-ups into a `standalone_query` using `chat_history`. | `route_query()` in `src/langgraph_rag/nodes.py` |
+| 2 | **Corrective RAG — CRAG (Document Grading + Rewrite Loop)** | When first-pass retrieval returns irrelevant chunks or the user uses colloquial wording (*"disk full, read-only"*), `grade_documents` filters noise and `rewrite_query` expands the query before looping back to `retrieve` (bounded by `max_rewrites`). | `grade_documents()`, `rewrite_query()` |
+| 3 | **Self-RAG (Hallucination Reflection & Self-Repair)** | Before returning an answer, `check_grounding` verifies two layers: (1) valid `[chunk_id]` citations and (2) factual support in retrieved context. If hallucination is detected, the graph loops back to `generate` with `grounding_feedback` (bounded by `max_retries`). | `generate()`, `check_grounding()` |
+| 4 | **Fail-Closed Safety & Bounded Cycles** | Every cycle has explicit counters (`max_rewrites >= 0`, `max_retries >= 0`) plus LangGraph's `recursion_limit`. Once retries are exhausted without evidence, the graph routes to `refuse` — never leaking an ungrounded draft. | `src/langgraph_rag/graph.py` |
+| 5 | **Stateful Multi-Turn Thread (`MemorySaver`)** | Persists conversational history per `thread_id` across `chat` turns while resetting per-turn scratch state (`trace`, `rewrite_count`, `generation_attempts`) so stale data never bleeds between turns. | `run_rag_turn()` in `src/langgraph_rag/graph.py` |
 
 ---
 
-## 2. Cài đặt nhanh (3 bước)
+## 2. Quick Start (3 Steps)
 
-Yêu cầu: **Python 3.11+** (đã kiểm thử với Python 3.13 trên macOS Apple Silicon).
+Requires **Python 3.11+** (verified on Python 3.13 / macOS Apple Silicon).
 
 ```bash
-# 1. Tạo môi trường ảo độc lập và cài gói
+# 1. Create an isolated virtual environment and install the package
 make setup
 
-# 2. Tạo file cấu hình local (không commit .env lên Git)
+# 2. Create local configuration (never commit .env to Git)
 cp .env.example .env
 
-# 3. Chạy thử trọn bộ 5 demo quỹ đạo graph ngay (mặc định RAG_PROVIDER=fake, không cần API key hay Ollama)
+# 3. Run all 5 graph-trajectory demos immediately (defaults to RAG_PROVIDER=fake; no API key or Ollama needed)
 make demo
 ```
 
 ---
 
-## 3. Chuyển đổi nhà cung cấp LLM & Embedding trong `.env`
+## 3. Switching LLM & Embedding Providers in `.env`
 
-* **`RAG_PROVIDER=fake` *(mặc định — chạy thử tức thì & CI offline)*:** dùng stub tất định để bạn theo dõi trực tiếp từng nhánh của đồ thị LangGraph (`route_query`, `grade_documents`, `rewrite_query`, `check_grounding`, `refuse`, `MemorySaver`) mà không tốn RAM hay API key. Khi muốn quan sát khả năng suy luận ngữ nghĩa thật của LLM, chuyển sang `ollama` hoặc `openai`.
-* **`RAG_PROVIDER=ollama` *(miễn phí local trên Mac 16 GB RAM)*:**
+* **`RAG_PROVIDER=fake` *(default — instant demo & offline CI)*:** deterministic stubs so you can inspect every LangGraph branch (`route_query`, `grade_documents`, `rewrite_query`, `check_grounding`, `refuse`, `MemorySaver`) with zero RAM or API keys. Switch to `ollama` or `openai` for live LLM reasoning.
+* **`RAG_PROVIDER=ollama` *(free local inference on 16 GB Mac)*:**
   ```bash
   ollama serve
   ollama pull qwen2.5:3b
   ollama pull nomic-embed-text
   ```
-  Đặt `RAG_PROVIDER=ollama` trong `.env`, sau đó chạy lại `make ingest` (bắt buộc re-ingest mỗi khi đổi embedding model!).
-* **`RAG_PROVIDER=openai` *(nhẹ RAM nhất ~250 MB — hỗ trợ OpenAI, Gemini, OpenRouter, Groq)*:**
-  Đặt `RAG_PROVIDER=openai`, dán khóa thật vào `OPENAI_API_KEY=...` (và tùy chọn `OPENAI_BASE_URL=...`) trong `.env`, rồi chạy `make ingest`.
+  Set `RAG_PROVIDER=ollama` in `.env`, then re-run `make ingest` (always re-ingest after switching embedding models).
+* **`RAG_PROVIDER=openai` *(lightest RAM ~250 MB — supports OpenAI, Gemini, OpenRouter, Groq)*:**
+  Set `RAG_PROVIDER=openai`, place your real key in `OPENAI_API_KEY=...` (and optionally `OPENAI_BASE_URL=...`) inside `.env`, then run `make ingest`.
 
-> **Gợi ý mở rộng Web Search cho CRAG:** Repo này dùng `rewrite_query` → `retrieve` nội bộ để không đòi hỏi thêm API key bên ngoài (như Tavily). Nếu muốn thêm nhánh Web Search chuẩn bài báo CRAG gốc, bạn chỉ cần thêm một node `web_search` vào nhánh `rewrite_count >= max_rewrites` của `route_after_grading` trong `src/langgraph_rag/graph.py`.
+> **Extending CRAG with Web Search:** This repo loops `rewrite_query` → internal `retrieve` so you don't need an extra search API key (like Tavily). To add a web-search fallback as in the original CRAG paper, attach a `web_search` node to the `rewrite_count >= max_rewrites` branch of `route_after_grading` in `src/langgraph_rag/graph.py`.
 
 ---
 
-## 4. Năm bài thực hành để nắm chắc LangGraph RAG
+## 4. Five Hands-on Labs
 
-### Bài 1: Xuất sơ đồ đồ thị trực tiếp từ LangGraph
+### Lab 1: Export the Live Graph Diagram from LangGraph
 ```bash
 make graph
 ```
 
-### Bài 2: Xem Adaptive Routing bỏ qua bước retrieval với lời chào hỏi
+### Lab 2: Watch Adaptive Routing Bypass Retrieval on Greetings
 ```bash
-.venv/bin/python -m langgraph_rag ask "Xin chào, bạn có thể giúp gì cho tôi?" --trace
+.venv/bin/python -m langgraph_rag ask "Hello, what can you help me with?" --trace
 ```
 
-### Bài 3: Xem vòng lặp Corrective RAG (CRAG) tự viết lại câu hỏi mơ hồ
+### Lab 3: Watch the Corrective RAG (CRAG) Rewrite Loop
 ```bash
 .venv/bin/python -m langgraph_rag ask "web báo hết chỗ ghi đọc thôi, ổ đầy quá phải làm sao?" --trace
 ```
-Quan sát trace: lần truy xuất 1 bị `grade_documents` loại `0/4` → `rewrite_query (1/2)` mở rộng sang `NDB-3015 / read-only / volume` → lần truy xuất 2 trúng đúng tài liệu và trả lời có trích dẫn.
+Inspect the trace: pass 1 is rejected `0/4` by `grade_documents` → `rewrite_query (1/2)` expands toward `NDB-3015 / read-only / volume` → pass 2 hits the exact runbook chunk and answers with citations.
 
-### Bài 4: Xem Self-RAG bắt ảo giác và tự sửa (hoặc từ chối fail-closed)
+### Lab 4: Watch Self-RAG Catch & Self-Repair Hallucinations (or Fail Closed)
 ```bash
-# Cho phép sửa (max_retries=2) -> attempt 1 bị check_grounding chặn, attempt 2 tự sửa thành công
-.venv/bin/python -m langgraph_rag ask "Lỗi NDB-1042 xử lý thế nào?" --simulate-hallucination --trace
+# Retries enabled (max_retries=2) -> attempt 1 blocked by check_grounding, attempt 2 repairs cleanly
+.venv/bin/python -m langgraph_rag ask "How do we resolve NDB-1042?" --simulate-hallucination --trace
 
-# Tắt retry (max_retries=0) -> attempt 1 bị chặn và đi thẳng vào refuse (fail-closed)
-.venv/bin/python -m langgraph_rag ask "Lỗi NDB-1042 xử lý thế nào?" --simulate-hallucination --max-retries 0 --trace
+# Retries disabled (max_retries=0) -> attempt 1 blocked and routed directly to refuse (fail-closed)
+.venv/bin/python -m langgraph_rag ask "How do we resolve NDB-1042?" --simulate-hallucination --max-retries 0 --trace
 ```
 
-### Bài 5: Chat đa lượt với `MemorySaver` & chấm toàn bộ 6 kịch bản
+### Lab 5: Multi-Turn Chat with `MemorySaver` & 6-Scenario Graph Evaluation
 ```bash
-# Thử hỏi lượt 1: "Lỗi NDB-2099 là gì?" -> lượt 2: "Chạy lệnh nào để xử lý nó?"
+# Try turn 1: "What is error NDB-2099?" -> turn 2: "Which command fixes it?"
 make chat
 
-# Chạy toàn bộ 6 kịch bản đánh giá quỹ đạo graph
+# Run all 6 automated trajectory evaluation scenarios
 make eval
 ```
 
 ---
 
-## 5. Kiểm thử & Lưu ý bảo mật
+## 5. Testing & Security Practices
 
 ```bash
 make test
 ```
 
-* Không lưu bí mật trong mã nguồn (`.env` bị gitignore, `.env.example` để trống `OPENAI_API_KEY=`).
-* Chặn path traversal & external/internal symlink escape khi nạp tài liệu; không dùng `pickle` (lưu BM25 dạng UTF-8 JSON ghi nguyên tử).
-* CLI thuần, không mở cổng mạng.
+* No secrets in source control (`.env` is gitignored; `.env.example` leaves `OPENAI_API_KEY=` blank).
+* Enforces path-traversal and external/internal symlink guards during ingestion; zero `pickle` (BM25 persisted as UTF-8 JSON with atomic writes).
+* Pure CLI with no listening network sockets.
 
 ---
 
-## 6. Tham chiếu chính thức từ LangGraph
+## 6. Official References & Next Project
 
-* **Các notebook mẫu chính thức của LangGraph (Adaptive RAG, CRAG, Self-RAG, Agentic RAG):** [langchain-ai/langgraph/tree/main/examples/rag](https://github.com/langchain-ai/langgraph/tree/main/examples/rag)
-* **Tài liệu chính thức LangGraph:** [LangGraph Docs](https://docs.langchain.com/oss/python/langgraph/overview)
-* **Dự án tiếp theo trong lộ trình (#3/8):** `flowise-rag-example` — dựng RAG trực quan kéo-thả & expose REST API với Flowise.
+* **Official LangGraph RAG Notebooks (Adaptive RAG, CRAG, Self-RAG, Agentic RAG):** [langchain-ai/langgraph/tree/main/examples/rag](https://github.com/langchain-ai/langgraph/tree/main/examples/rag)
+* **Official LangGraph Docs:** [LangGraph Docs](https://docs.langchain.com/oss/python/langgraph/overview)
+* **Next in series (#3/8):** [flowise-rag-example](https://github.com/AJackTi/flowise-rag-example) — visual drag-and-drop RAG workflow & REST/SSE API with Flowise v3.1.4.
